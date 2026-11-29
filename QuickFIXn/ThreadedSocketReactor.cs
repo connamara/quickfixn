@@ -101,10 +101,15 @@ public class ThreadedSocketReactor
             return;
 
         TcpListener listener = (TcpListener)ar.AsyncState!;
+        TcpClient? client = null;
         try
         {
-            TcpClient client = listener.EndAcceptTcpClient(ar);
+            client = listener.EndAcceptTcpClient(ar);
             ApplySocketOptions(client, _socketSettings);
+
+            // Must not do any blocking network I/O here (such as an SSL handshake):
+            // until this callback returns, no further connections are accepted.
+            // The ClientHandlerThread sets up the stream on its own thread.
             ClientHandlerThread t = new ClientHandlerThread(
                 client, _nextClientId++, _socketSettings, _acceptorSocketDescriptor, _loggerFactory);
             t.Exited += OnClientHandlerThreadExited;
@@ -114,9 +119,11 @@ public class ThreadedSocketReactor
             }
             // FIXME set the client thread's exception handler here
             t.Start();
+            client = null; // now owned by the ClientHandlerThread
         }
         catch (Exception e)
         {
+            client?.Close();
             if (IsRunning)
                 _nonSessionLog.Log(LogLevel.Error, e, "Error accepting connection");
         }
