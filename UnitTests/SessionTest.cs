@@ -149,6 +149,48 @@ public class SessionTest : SessionTestBase
         }
     }
 
+    [Test] // Issue #1039
+    public void RedactFieldsInLogsAlsoRedactsStoredAdminMessages()
+    {
+        _session!.RedactFieldsInLogs = [Tags.Password, Tags.MsgSeqNum]; // MsgSeqNum must be ignored for the store
+        _application.ToAdminAction = msg =>
+        {
+            if (msg.Header.GetString(Tags.MsgType) == MsgType.LOGON)
+                msg.SetField(new Password("secret"));
+        };
+        Logon(); // _session replies with a Logon, seqnum 1
+
+        // what went out on the wire is untouched
+        Assert.That(_responder.MsgLookup[MsgType.LOGON].Last().GetString(Tags.Password), Is.EqualTo("secret"));
+
+        List<string> stored = [];
+        _session.MessageStore.Get(1, 1, stored);
+        Assert.That(stored, Has.Count.EqualTo(1));
+        Assert.That(stored[0], Does.Not.Contain("secret"));
+        Assert.That(stored[0], Does.Contain("\u0001554=<redacted>\u0001"));
+        Assert.That(stored[0], Does.Contain("\u000134=1\u0001"));
+
+        // BodyLength and CheckSum were recomputed, so it still passes validation
+        Assert.DoesNotThrow(() => new QuickFix.Message(stored[0], null, null, true));
+
+        // and a resend still gap-fills over it
+        _responder.MsgLookup.Clear();
+        SendResendRequest(1, 0);
+        Assert.That(SENT_SEQUENCE_RESET(), Is.True);
+    }
+
+    [Test] // Issue #1039
+    public void StoredRejectsAndAppMessagesAreNotRedacted()
+    {
+        _session!.RedactFieldsInLogs = [Tags.Text];
+        string reject = "8=FIX.4.2\u00019=5\u000135=3\u000158=sensitive\u000110=000\u0001";
+        string order = "8=FIX.4.2\u00019=5\u000135=D\u000158=sensitive\u000110=000\u0001";
+
+        // Rejects can be resent (ResendSessionLevelRejects), app messages always can
+        Assert.That(_session.PrepareMessageForStore(MsgType.REJECT, reject), Is.SameAs(reject));
+        Assert.That(_session.PrepareMessageForStore(MsgType.NEWORDERSINGLE, order), Is.SameAs(order));
+    }
+
     [Test]
     public void TestResendSessionLevelReject()
     {

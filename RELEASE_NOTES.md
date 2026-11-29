@@ -89,6 +89,8 @@ What's New
 * #1032 - Fix certificate lookup on non-Windows platforms (plesiu)
 * #1045 - Don't act on ResetSeqNumFlag=Y until after Logon is verified (gbirchmeier)
 * #1047 - bugfix: EndSeqNo=999999 must be treated like a literal seqno in FIX42+ (gbirchmeier)
+* #1039 - RedactFieldsInLogs fields (e.g. 554 Password) are now also redacted in stored admin messages (su-senka)
+    * Stored admin messages are never resent, so this is safe.  Rejects (35=3) and app messages are stored as-is.
 
 ### v1.14.1
 
