@@ -134,34 +134,42 @@ public class DataDictionary
 
     }
 
+    /// <summary>
+    /// Check that all required fields are present in the header, trailer and body,
+    /// including inside every instance of every repeating group (and nested groups).
+    /// </summary>
+    /// <param name="message"></param>
+    /// <param name="msgType"></param>
+    /// <exception cref="RequiredTagMissing"></exception>
     public void CheckHasRequired(Message message, string msgType)
     {
-        foreach (int field in Header.ReqFields)
-        {
-            if (!message.Header.IsSetField(field))
-                throw new RequiredTagMissing(field);
-        }
-
-        foreach (int field in Trailer.ReqFields)
-        {
-            if (!message.Trailer.IsSetField(field))
-                throw new RequiredTagMissing(field);
-        }
+        CheckHasRequired(message.Header, Header);
+        CheckHasRequired(message.Trailer, Trailer);
 
         if (Messages.TryGetValue(msgType, out DDMap? ddmap))
+            CheckHasRequired(message, ddmap);
+    }
+
+    /// <summary>
+    /// Check that `map` has the fields that `ddmap` requires, then recurse into its groups.
+    /// Groups that `ddmap` doesn't define are skipped; other checks deal with those.
+    /// </summary>
+    private static void CheckHasRequired(FieldMap map, DDMap ddmap)
+    {
+        foreach (int field in ddmap.ReqFields)
         {
-            foreach (int field in ddmap.ReqFields)
-            {
-                if (!message.IsSetField(field))
-                    throw new RequiredTagMissing(field);
-            }
+            if (!map.IsSetField(field))
+                throw new RequiredTagMissing(field);
         }
 
-        /* FIXME TODO group stuff
-        foreach (DDGroup grp in _messages[msgType].Groups.Values)
-          if (_messages[msgType].ReqFields.Contains(grp.Field))
-            ReqFieldsSetInGroups(grp, fields);
-        */
+        foreach (int groupTag in map.GetGroupTags())
+        {
+            if (!ddmap.Groups.TryGetValue(groupTag, out DDGrp? ddgrp))
+                continue;
+
+            for (int i = 1; i <= map.GroupCount(groupTag); i++)
+                CheckHasRequired(map.GetGroup(i, groupTag), ddgrp);
+        }
     }
 
     public void Iterate(FieldMap map, string msgType)
