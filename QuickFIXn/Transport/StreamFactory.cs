@@ -4,6 +4,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using System.Threading;
 using QuickFix.Logger;
 
 namespace QuickFix.Transport;
@@ -14,7 +15,31 @@ namespace QuickFix.Transport;
 /// </summary>
 internal static class StreamFactory
 {
-    private static Socket? CreateTunnelThruProxy(string destIp, int destPort, string destHostName)
+    /// <summary>
+    /// Connect the socket, giving up after SocketConnectTimeout seconds if that is set.
+    /// (If it isn't, the OS decides how long to wait.)
+    /// </summary>
+    /// <exception cref="SocketException">connection failed or timed out (SocketError.TimedOut)</exception>
+    private static void Connect(Socket socket, EndPoint endpoint, SocketSettings settings)
+    {
+        if (settings.SocketConnectTimeout is not > 0)
+        {
+            socket.Connect(endpoint);
+            return;
+        }
+
+        using CancellationTokenSource cts = new(TimeSpan.FromSeconds(settings.SocketConnectTimeout.Value));
+        try
+        {
+            socket.ConnectAsync(endpoint, cts.Token).AsTask().GetAwaiter().GetResult();
+        }
+        catch (OperationCanceledException)
+        {
+            throw new SocketException((int)SocketError.TimedOut);
+        }
+    }
+
+    private static Socket? CreateTunnelThruProxy(string destIp, int destPort, string destHostName, SocketSettings settings)
     {
         string destUriWithPort = $"{destIp}:{destPort}";
         UriBuilder uriBuilder = new UriBuilder(destUriWithPort);
@@ -42,19 +67,27 @@ internal static class StreamFactory
         IPAddress address = proxyEntry.First(a => a.AddressFamily == AddressFamily.InterNetwork);
         IPEndPoint proxyEndPoint = new IPEndPoint(address, iPort);
         Socket socketThruProxy = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-        socketThruProxy.Connect(proxyEndPoint);
+        try
+        {
+            Connect(socketThruProxy, proxyEndPoint, settings);
 
-        string proxyMsg = $"CONNECT {destHostName}:{destPort} HTTP/1.1\nHost: {destHostName}:{destPort}\n\n";
-        byte[] buffer = Encoding.ASCII.GetBytes(proxyMsg);
-        byte[] buffer12 = new byte[500];
-        socketThruProxy.Send(buffer, buffer.Length, 0);
-        socketThruProxy.Receive(buffer12, 500, 0);
-        string data = Encoding.ASCII.GetString(buffer12);
-        int index = data.IndexOf("200", StringComparison.Ordinal);
+            string proxyMsg = $"CONNECT {destHostName}:{destPort} HTTP/1.1\nHost: {destHostName}:{destPort}\n\n";
+            byte[] buffer = Encoding.ASCII.GetBytes(proxyMsg);
+            byte[] buffer12 = new byte[500];
+            socketThruProxy.Send(buffer, buffer.Length, 0);
+            socketThruProxy.Receive(buffer12, 500, 0);
+            string data = Encoding.ASCII.GetString(buffer12);
+            int index = data.IndexOf("200", StringComparison.Ordinal);
 
-        if (index < 0)
-            throw new ApplicationException(
-                $"Connection failed to {destUriWithPort} through proxy server {proxyUri}.");
+            if (index < 0)
+                throw new ApplicationException(
+                    $"Connection failed to {destUriWithPort} through proxy server {proxyUri}.");
+        }
+        catch
+        {
+            socketThruProxy.Dispose();
+            throw;
+        }
 
         return socketThruProxy;
     }
@@ -77,23 +110,31 @@ internal static class StreamFactory
                     $"{SessionSettings.SOCKET_IGNORE_PROXY}=Y needs {SessionSettings.SSL_SERVERNAME} to be set");
             }
             // If system has configured a proxy for this config, use it.
-            socket = CreateTunnelThruProxy(endpoint.Address.ToString(), endpoint.Port, settings.ServerCommonName);
+            socket = CreateTunnelThruProxy(endpoint.Address.ToString(), endpoint.Port, settings.ServerCommonName, settings);
         }
 
         // No proxy.  Set up a regular socket.
         if (socket is null)
         {
             socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-            socket.NoDelay = settings.SocketNodelay;
-            if (settings.SocketReceiveBufferSize.HasValue)
+            try
             {
-                socket.ReceiveBufferSize = settings.SocketReceiveBufferSize.Value;
+                socket.NoDelay = settings.SocketNodelay;
+                if (settings.SocketReceiveBufferSize.HasValue)
+                {
+                    socket.ReceiveBufferSize = settings.SocketReceiveBufferSize.Value;
+                }
+                if (settings.SocketSendBufferSize.HasValue)
+                {
+                    socket.SendBufferSize = settings.SocketSendBufferSize.Value;
+                }
+                Connect(socket, endpoint, settings);
             }
-            if (settings.SocketSendBufferSize.HasValue)
+            catch
             {
-                socket.SendBufferSize = settings.SocketSendBufferSize.Value;
+                socket.Dispose();
+                throw;
             }
-            socket.Connect(endpoint);
         }
         if (settings.SocketReceiveTimeout.HasValue)
         {

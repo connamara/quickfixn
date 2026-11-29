@@ -18,6 +18,7 @@ public class SocketSettingsTest
         Assert.That(socketSettings.SocketSendBufferSize, Is.Null);
         Assert.That(socketSettings.SocketReceiveTimeout, Is.Null);
         Assert.That(socketSettings.SocketSendTimeout, Is.Null);
+        Assert.That(socketSettings.SocketConnectTimeout, Is.Null);
         Assert.That(socketSettings.ServerCommonName, Is.Null);
         Assert.That(socketSettings.ValidateCertificates, Is.True);
         Assert.That(socketSettings.CertificatePath, Is.Null);
@@ -38,6 +39,7 @@ public class SocketSettingsTest
         dict.SetLong(SessionSettings.SOCKET_SEND_BUFFER_SIZE, 2);
         dict.SetLong(SessionSettings.SOCKET_RECEIVE_TIMEOUT, 3);
         dict.SetLong(SessionSettings.SOCKET_SEND_TIMEOUT, 4);
+        dict.SetLong(SessionSettings.SOCKET_CONNECT_TIMEOUT, 5);
         dict.SetString(SessionSettings.SSL_SERVERNAME, "SSL_SERVERNAME");
         dict.SetBool(SessionSettings.SSL_VALIDATE_CERTIFICATES, false);
         dict.SetString(SessionSettings.SSL_CERTIFICATE, "SSL_CERTIFICATE");
@@ -62,6 +64,7 @@ public class SocketSettingsTest
         Assert.That(socketSettings.SocketSendBufferSize, Is.EqualTo(2));
         Assert.That(socketSettings.SocketReceiveTimeout, Is.EqualTo(3));
         Assert.That(socketSettings.SocketSendTimeout, Is.EqualTo(4));
+        Assert.That(socketSettings.SocketConnectTimeout, Is.EqualTo(5));
         Assert.That(socketSettings.ServerCommonName, Is.EqualTo("SSL_SERVERNAME"));
         Assert.That(socketSettings.ValidateCertificates, Is.False);
         Assert.That(socketSettings.CertificatePath, Is.EqualTo("SSL_CERTIFICATE"));
