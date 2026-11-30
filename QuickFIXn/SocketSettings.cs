@@ -59,6 +59,16 @@ public class SocketSettings : ICloneable
     public int? SocketSendTimeout { get; internal set; }
 
     /// <summary>
+    /// Gets how long, in seconds, an initiator waits for a connection to be established.
+    /// (Seconds, not milliseconds, to match the QuickFIX/J setting of the same name.)
+    /// </summary>
+    /// <value>
+    /// The time-out value, in seconds. A <c>null</c> or non-positive value means
+    /// there is no timeout beyond the operating system's own.
+    /// </value>
+    public int? SocketConnectTimeout { get; internal set; }
+
+    /// <summary>
     /// Gets a value that specifies whether the proxy server settings should be ignored.
     /// </summary>
     /// <value>
@@ -185,6 +195,9 @@ public class SocketSettings : ICloneable
 
         if (settingsDictionary.Has(SessionSettings.SOCKET_SEND_TIMEOUT))
             SocketSendTimeout = settingsDictionary.GetInt(SessionSettings.SOCKET_SEND_TIMEOUT);
+
+        if (settingsDictionary.Has(SessionSettings.SOCKET_CONNECT_TIMEOUT))
+            SocketConnectTimeout = settingsDictionary.GetInt(SessionSettings.SOCKET_CONNECT_TIMEOUT);
 
         if (settingsDictionary.Has(SessionSettings.SSL_SERVERNAME))
             ServerCommonName = settingsDictionary.GetString(SessionSettings.SSL_SERVERNAME);
