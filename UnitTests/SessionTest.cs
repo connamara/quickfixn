@@ -4,6 +4,7 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading;
 using NUnit.Framework;
+using QuickFix;
 using QuickFix.Fields;
 using QuickFix.Logger;
 using QuickFix.Store;
@@ -914,6 +915,31 @@ public class SessionTest : SessionTestBase
         // After the seqReset, engine processes 8 from the queue
         Assert.That(_session.NextTargetMsgSeqNum, Is.EqualTo(9));
         Assert.That(_session.IsResendRequested, Is.False);
+    }
+
+    [Test]
+    public void TestIsResendable()
+    {
+        Assert.That(_session!.ResendSessionLevelRejects, Is.False);
+
+        Message msg = new(); // unset, shouldn't happen
+        Assert.Throws<FieldNotFoundException>(() => _session.IsResendable(msg));
+
+        foreach (char msgTypeChar in "0A12345")
+        {
+            msg.Header.SetField(new StringField(35, msgTypeChar.ToString()));
+            Assert.That(_session.IsResendable(msg), Is.False, $"failed for {msgTypeChar}");
+        }
+
+        foreach (string msgType in new[] {"n", "AE", "d", "3X" })
+        {
+            msg.Header.SetField(new StringField(35, msgType));
+            Assert.That(_session!.IsResendable(msg), Is.True, $"failed for {msgType}");
+        }
+
+        _session.ResendSessionLevelRejects = true;
+        msg.Header.SetField(new StringField(35, "3"));
+        Assert.That(_session!.IsResendable(msg), Is.True);
     }
 }
 

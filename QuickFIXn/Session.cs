@@ -22,7 +22,6 @@ namespace QuickFix;
 public class Session : IDisposable
 {
     private static readonly Dictionary<SessionID, Session> Sessions = new();
-    private static readonly HashSet<string> AdminMsgTypes = ["0", "A", "1", "2", "3", "4", "5"];
 
     private readonly Lock _sync = new();
     private IResponder? _responder;
@@ -844,7 +843,7 @@ public class Session : IDisposable
                         begin = current;
                     }
 
-                    if (IsAdminMessage(msg) && !(ResendSessionLevelRejects && msg.Header.GetString(Tags.MsgType) == MsgType.REJECT))
+                    if (!IsResendable(msg))
                     {
                         if (begin == 0)
                         {
@@ -1745,10 +1744,20 @@ public class Session : IDisposable
         return false;
     }
 
-    private static bool IsAdminMessage(Message msg)
+    /// <summary>
+    /// True for any admin message type except 'n', or also '3' if ResendSessionLevelRejects is enabled
+    /// </summary>
+    /// <param name="msg"></param>
+    /// <returns></returns>
+    internal bool IsResendable(Message msg)
     {
-        var msgType = msg.Header.GetString(Fields.Tags.MsgType);
-        return AdminMsgTypes.Contains(msgType);
+        string msgType = msg.Header.GetString(Tags.MsgType);
+        return msgType switch
+        {
+            "0" or "A" or "1" or "2" or "4" or "5" => false,
+            "3" => ResendSessionLevelRejects,
+            _ => true
+        };
     }
 
     /// <summary>
