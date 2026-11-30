@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using Microsoft.Extensions.Logging;
 using QuickFix.Fields;
@@ -1661,12 +1662,45 @@ public class Session : IDisposable
         if (PersistMessages)
         {
             SeqNumType msgSeqNum = message.Header.GetULong(Fields.Tags.MsgSeqNum);
-            _state.SetAndIncrNextSenderMsgSeqNum(msgSeqNum, messageString);
+            string msgType = message.Header.GetString(Fields.Tags.MsgType);
+            _state.SetAndIncrNextSenderMsgSeqNum(msgSeqNum, PrepareMessageForStore(msgType, messageString));
         }
         else
         {
             _state.IncrNextSenderMsgSeqNum();
         }
+    }
+
+    /// <summary>
+    /// Without these, a stored message can't be parsed or gap-filled, so they are never redacted
+    /// </summary>
+    private static readonly HashSet<int> TagsNeededInStore =
+        [Tags.BeginString, Tags.BodyLength, Tags.MsgType, Tags.MsgSeqNum, Tags.CheckSum];
+
+    /// <summary>
+    /// Redact RedactFieldsInLogs fields (e.g. Password in a Logon) in admin messages before they are stored.
+    /// That's safe because stored admin messages are never resent; a resend gap-fills over them.
+    /// The exception is Reject (35=3), which can be resent (see ResendSessionLevelRejects), so it's stored as-is.
+    /// App messages are always stored as-is.
+    /// </summary>
+    /// <param name="msgType"></param>
+    /// <param name="messageString"></param>
+    /// <returns>the string to store</returns>
+    internal string PrepareMessageForStore(string msgType, string messageString)
+    {
+        if (RedactFieldsInLogs.Length == 0 || !Message.IsAdminMsgType(msgType) || msgType == MsgType.REJECT)
+            return messageString;
+
+        int[] tags = RedactFieldsInLogs.Where(t => !TagsNeededInStore.Contains(t)).ToArray();
+        string redacted = LogAssist.RedactSensitiveFields(messageString, tags, RedactionLogText);
+        if (ReferenceEquals(redacted, messageString))
+            return messageString; // nothing to redact
+
+        // Rebuild it so BodyLength and CheckSum match the redacted content;
+        // otherwise the stored message would fail validation when a resend reads it back.
+        Message msg = new();
+        msg.FromString(redacted, false, SessionDataDictionary, ApplicationDataDictionary, _msgFactory);
+        return msg.ConstructString();
     }
 
     protected bool IsGoodTime(Message msg)
