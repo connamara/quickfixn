@@ -4,6 +4,7 @@ using System.IO;
 using System.Net.Security;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
+using System.Threading;
 using Microsoft.Extensions.Logging;
 using QuickFix.Logger;
 using QuickFix.Util;
@@ -66,11 +67,19 @@ internal sealed class SslStreamFactory
     }
 
     /// <summary>
+    /// How long an acceptor waits for a client to complete the SSL handshake,
+    /// unless SocketReceiveTimeout is configured.
+    /// </summary>
+    internal const int DefaultServerHandshakeTimeoutMilliseconds = 30_000;
+
+    /// <summary>
     /// Creates a SslStream in server mode and authenticate.
     /// </summary>
     /// <param name="innerStream">The stream to use for the actual (ssl encrypted) communication.</param>
+    /// <param name="cancellationToken">Aborts the handshake</param>
     /// <returns>a ssl enabled stream</returns>
-    public Stream CreateServerStreamAndAuthenticate(Stream innerStream)
+    /// <exception cref="AuthenticationException">authentication failed, or the handshake timed out</exception>
+    public Stream CreateServerStreamAndAuthenticate(Stream innerStream, CancellationToken cancellationToken = default)
     {
         SslStream sslStream = new SslStream(
             innerStream,
@@ -92,23 +101,52 @@ internal sealed class SslStreamFactory
                 throw new AuthenticationException("Failed to load ServerCertificate");
             }
 
-            sslStream.AuthenticateAsServer(new SslServerAuthenticationOptions
+            AuthenticateAsServer(sslStream, new SslServerAuthenticationOptions
             {
                 ServerCertificate = serverCertificate,
                 ClientCertificateRequired = _socketSettings.RequireClientCertificate,
                 EnabledSslProtocols = _socketSettings.SslProtocol,
                 CertificateRevocationCheckMode = _socketSettings.CheckCertificateRevocation ? X509RevocationMode.Online : X509RevocationMode.NoCheck,
                 EncryptionPolicy = EncryptionPolicy.RequireEncryption
-            });
+            }, cancellationToken);
         }
         catch (AuthenticationException ex)
         {
             _nonSessionLog.Log(LogLevel.Error, ex, "Unable to perform authentication against server: {Message}",
                 ex.GetFullMessage());
+            sslStream.Dispose();
+            throw;
+        }
+        catch
+        {
+            sslStream.Dispose();
             throw;
         }
 
         return sslStream;
+    }
+
+    /// <summary>
+    /// Perform the server side of the handshake, giving up if the client does not complete it in time.
+    /// Without a timeout, a client that connects but never sends a ClientHello
+    /// (e.g. a port scanner or a half-open connection) would block forever.
+    /// </summary>
+    private void AuthenticateAsServer(SslStream sslStream, SslServerAuthenticationOptions options, CancellationToken cancellationToken)
+    {
+        int timeoutMs = _socketSettings.SocketReceiveTimeout is > 0
+            ? _socketSettings.SocketReceiveTimeout.Value
+            : DefaultServerHandshakeTimeoutMilliseconds;
+
+        using CancellationTokenSource timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(timeoutMs);
+        try
+        {
+            sslStream.AuthenticateAsServerAsync(options, timeoutCts.Token).GetAwaiter().GetResult();
+        }
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new AuthenticationException($"SSL handshake was not completed by the client within {timeoutMs} ms", ex);
+        }
     }
 
     private X509CertificateCollection GetClientCertificates()

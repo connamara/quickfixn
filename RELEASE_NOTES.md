@@ -89,6 +89,10 @@ What's New
 * #1032 - Fix certificate lookup on non-Windows platforms (plesiu)
 * #1045 - Don't act on ResetSeqNumFlag=Y until after Logon is verified (gbirchmeier)
 * #1047 - bugfix: EndSeqNo=999999 must be treated like a literal seqno in FIX42+ (gbirchmeier)
+* #763/#511 - bugfix: SSL acceptor stops accepting connections when a client never completes the SSL handshake (su-senka)
+    * The handshake now runs on the connection's own thread instead of the accept loop,
+      and times out after SocketReceiveTimeout (if set) or 30 seconds.
+    * Sockets of connections that fail during setup are now closed instead of leaking in CLOSE_WAIT.
 
 ### v1.14.1
 

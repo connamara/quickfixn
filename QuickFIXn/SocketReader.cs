@@ -36,12 +36,13 @@ public class SocketReader : IDisposable
         SocketSettings settings,
         ClientHandlerThread responder,
         AcceptorSocketDescriptor? acceptorDescriptor,
-        IQuickFixLoggerFactory loggerFactory)
+        IQuickFixLoggerFactory loggerFactory,
+        CancellationToken setupCancellationToken = default)
     {
         _tcpClient = tcpClient;
         _responder = responder;
         _acceptorDescriptor = acceptorDescriptor;
-        _stream = Transport.StreamFactory.CreateServerStream(tcpClient, settings, loggerFactory);
+        _stream = Transport.StreamFactory.CreateServerStream(tcpClient, settings, loggerFactory, setupCancellationToken);
         _nonSessionLog = loggerFactory.CreateNonSessionLogger<SocketReader>();
     }
 
