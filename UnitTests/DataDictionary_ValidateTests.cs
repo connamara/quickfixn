@@ -337,4 +337,115 @@ public class DataDictionary_ValidateTests
         dd.CheckFieldsHaveValues = false;
         Assert.DoesNotThrow(delegate { DataDictionary.Validate(message, dd, dd, beginString, msgType); });
     }
+
+    // Issue #68 - required fields inside repeating groups
+
+    private static Message ParseFix44(DataDictionary dd, string msgStr, string msgType)
+    {
+        QuickFix.FIX44.MessageFactory f = new();
+        Message message = f.Create("FIX.4.4", msgType);
+        message.FromString(msgStr.Replace('|', Message.SOH), true, dd, dd, f);
+        return message;
+    }
+
+    [Test]
+    public void GroupWithAllRequiredFieldsIsValid()
+    {
+        DataDictionary dd = new();
+        dd.LoadFIXSpec("FIX44");
+
+        // NewOrderList: NoOrders requires ClOrdID, ListSeqNo, Symbol, Side
+        Message message = ParseFix44(dd,
+            "8=FIX.4.4|9=105|35=E|34=3|49=sender|52=20110909-09:09:09.999|56=target|" +
+            "66=list1|394=3|68=1|73=1|11=ord1|67=1|55=IBM|54=1|10=229|", "E");
+
+        Assert.DoesNotThrow(() => DataDictionary.Validate(message, dd, dd, "FIX.4.4", "E"));
+    }
+
+    [Test]
+    public void GroupMissingRequiredField()
+    {
+        DataDictionary dd = new();
+        dd.LoadFIXSpec("FIX44");
+
+        // NoOrders instance has no ListSeqNo (67)
+        Message message = ParseFix44(dd,
+            "8=FIX.4.4|9=100|35=E|34=3|49=sender|52=20110909-09:09:09.999|56=target|" +
+            "66=list1|394=3|68=1|73=1|11=ord1|55=IBM|54=1|10=004|", "E");
+
+        var ex = Assert.Throws<RequiredTagMissing>(() => DataDictionary.Validate(message, dd, dd, "FIX.4.4", "E"));
+        Assert.That(ex!.Field, Is.EqualTo(67));
+    }
+
+    [Test]
+    public void GroupMissingRequiredNestedGroup()
+    {
+        DataDictionary dd = new();
+        dd.LoadFIXSpec("FIX44");
+
+        // MassQuote: NoQuoteSets instance requires a NoQuoteEntries (295) group
+        Message message = ParseFix44(dd,
+            "8=FIX.4.4|9=81|35=i|34=3|49=sender|52=20110909-09:09:09.999|56=target|" +
+            "117=q1|296=1|302=s1|304=0|10=057|", "i");
+
+        var ex = Assert.Throws<RequiredTagMissing>(() => DataDictionary.Validate(message, dd, dd, "FIX.4.4", "i"));
+        Assert.That(ex!.Field, Is.EqualTo(295));
+    }
+
+    /// <summary>
+    /// Validate a message against spec/test/group_required_fields.xml
+    /// </summary>
+    private static void ValidateGroupReqMessage(string msgStr)
+    {
+        DataDictionary dd = new();
+        dd.LoadTestFIXSpec("group_required_fields");
+        Message message = new();
+        message.FromString(msgStr.Replace('|', Message.SOH), true, dd, dd);
+        DataDictionary.Validate(message, dd, dd, "FIX.9.9", "greq");
+    }
+
+    [Test]
+    public void NestedGroupsWithAllRequiredFieldsAreValid()
+    {
+        Assert.DoesNotThrow(() => ValidateGroupReqMessage(
+            "8=FIX.9.9|9=109|35=greq|34=3|49=sender|52=20110909-09:09:09.999|56=target|" +
+            "6000=x|6100=1|6101=o1|6102=r|6200=1|6201=i1|6202=r|10=216|"));
+    }
+
+    [Test]
+    public void GroupMissingRequiredFieldInCustomDD()
+    {
+        var ex = Assert.Throws<RequiredTagMissing>(() => ValidateGroupReqMessage(
+            "8=FIX.9.9|9=89|35=greq|34=3|49=sender|52=20110909-09:09:09.999|56=target|" +
+            "6000=x|6100=1|6101=o1|6103=opt|10=063|"));
+        Assert.That(ex!.Field, Is.EqualTo(6102));
+    }
+
+    [Test]
+    public void NestedGroupMissingRequiredField()
+    {
+        var ex = Assert.Throws<RequiredTagMissing>(() => ValidateGroupReqMessage(
+            "8=FIX.9.9|9=102|35=greq|34=3|49=sender|52=20110909-09:09:09.999|56=target|" +
+            "6000=x|6100=1|6101=o1|6102=r|6200=1|6201=i1|10=087|"));
+        Assert.That(ex!.Field, Is.EqualTo(6202));
+    }
+
+    [Test]
+    public void SecondGroupInstanceMissingRequiredField()
+    {
+        // first instance is fine, second has no OuterRequired (6102)
+        var ex = Assert.Throws<RequiredTagMissing>(() => ValidateGroupReqMessage(
+            "8=FIX.9.9|9=95|35=greq|34=3|49=sender|52=20110909-09:09:09.999|56=target|" +
+            "6000=x|6100=2|6101=o1|6102=r|6101=o2|10=002|"));
+        Assert.That(ex!.Field, Is.EqualTo(6102));
+    }
+
+    [Test]
+    public void HeaderGroupMissingRequiredField()
+    {
+        var ex = Assert.Throws<RequiredTagMissing>(() => ValidateGroupReqMessage(
+            "8=FIX.9.9|9=80|35=greq|34=3|49=sender|52=20110909-09:09:09.999|56=target|" +
+            "5000=1|5001=h1|6000=x|10=208|"));
+        Assert.That(ex!.Field, Is.EqualTo(5002));
+    }
 }

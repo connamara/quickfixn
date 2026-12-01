@@ -89,6 +89,9 @@ What's New
 * #1032 - Fix certificate lookup on non-Windows platforms (plesiu)
 * #1045 - Don't act on ResetSeqNumFlag=Y until after Logon is verified (gbirchmeier)
 * #1047 - bugfix: EndSeqNo=999999 must be treated like a literal seqno in FIX42+ (gbirchmeier)
+* #68 - validate required fields inside repeating groups, like QF/C++ and QF/J already do (su-senka)
+    * Incoming messages with a group instance that's missing a required field are now rejected
+      with RequiredTagMissing.  Previously only the presence of the group itself was checked.
 
 ### v1.14.1
 
