@@ -25,6 +25,8 @@ public class Session : IDisposable
 
     private readonly Lock _sync = new();
     private IResponder? _responder;
+    private volatile bool _batchFaulted;
+    private bool _preparingBatch;
     private readonly SessionSchedule _schedule;
     private readonly SessionState _state;
     private readonly IMessageFactory _msgFactory;
@@ -347,6 +349,121 @@ public class Session : IDisposable
     #endregion
 
     /// <summary>
+    /// Persists an ordered batch of application messages before submitting any of them to the transport.
+    /// </summary>
+    /// <param name="messages">Between one and 64 application messages, in send order.</param>
+    /// <returns>One result per input. True means transport submission, not counterparty receipt.
+    /// False means the session was unavailable or ToApp rejected that message with DoNotSend.</returns>
+    /// <remarks>
+    /// Requires PersistMessages, an IBatchMessageStore, and ResetOnDisconnect/ResetOnLogout disabled.
+    /// Callbacks must not send recursively, reset the session, or change assigned sequence numbers.
+    /// An exception during preparation, persistence, or submission disables and disconnects this
+    /// session instance and prevents further sends. Some messages may already have reached the
+    /// counterparty. Reconcile stored history and sequence numbers before creating a replacement
+    /// session; never retry the batch blindly. Existing single-message sends are unchanged until
+    /// a batch fails. Do not modify the input collection or its messages during the call.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException">The collection is null.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The batch size is outside the supported range.</exception>
+    /// <exception cref="ArgumentException">An entry is null or an administrative message.</exception>
+    /// <exception cref="InvalidOperationException">The store or settings do not support batching,
+    /// a callback violates the batch contract, submission fails, or the session has been fenced.</exception>
+    public bool[] SendApplicationBatch(IReadOnlyList<Message> messages)
+        => SendApplicationBatch(messages, out _);
+
+    /// <summary>
+    /// Sends an application batch and reports monotonic timestamps for a successful submission.
+    /// </summary>
+    /// <param name="messages">Between one and 64 application messages, in send order.</param>
+    /// <param name="timings">Stopwatch timestamps, or default if no messages were submitted.</param>
+    /// <returns>Per-message submission results; see the single-parameter overload.</returns>
+    /// <remarks>Has the same preconditions and failure semantics as
+    /// <see cref="SendApplicationBatch(IReadOnlyList{Message})"/>.</remarks>
+    public bool[] SendApplicationBatch(IReadOnlyList<Message> messages, out ApplicationBatchTimings timings)
+    {
+        ArgumentNullException.ThrowIfNull(messages);
+        timings = default;
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        if (messages.Count is < 1 or > 64)
+            throw new ArgumentOutOfRangeException(nameof(messages));
+        lock (_sync)
+        {
+            var lockAcquired = System.Diagnostics.Stopwatch.GetTimestamp();
+            if (_batchFaulted) throw new InvalidOperationException("Batch session is fenced; reconcile its store before recreating it");
+            if (_preparingBatch) throw new InvalidOperationException("Reentrant batch send");
+            if (!PersistMessages || MessageStore is not IBatchMessageStore store)
+                throw new InvalidOperationException("Batch send requires a persistent batch-capable store");
+            if (ResetOnDisconnect || ResetOnLogout)
+                throw new InvalidOperationException("Batch sends require history to survive disconnect and logout");
+            foreach (var message in messages)
+            {
+                if (message is null)
+                    throw new ArgumentException("Batch entries must not be null", nameof(messages));
+                if (Message.IsAdminMsgType(message.Header.GetString(Tags.MsgType)))
+                    throw new ArgumentException("Administrative messages use normal Send", nameof(messages));
+            }
+            if (!IsLoggedOn || !IsEnabled || !IsSessionTime)
+                return new bool[messages.Count];
+
+            var results = new bool[messages.Count];
+            var prepared = new List<string>(messages.Count);
+            var indices = new List<int>(messages.Count);
+            var firstSequence = _state.NextSenderMsgSeqNum;
+            try
+            {
+                _preparingBatch = true;
+                for (var index = 0; index < messages.Count; index++)
+                {
+                    var message = messages[index];
+                    message.Header.RemoveField(Tags.PossDupFlag);
+                    message.Header.RemoveField(Tags.OrigSendingTime);
+                    var sequence = checked(firstSequence + (SeqNumType)prepared.Count);
+                    InitializeHeader(message, sequence);
+                    try
+                    {
+                        Application.ToApp(message, SessionID);
+                    }
+                    catch (DoNotSend)
+                    {
+                        continue;
+                    }
+                    if (message.Header.GetULong(Tags.MsgSeqNum) != sequence)
+                        throw new InvalidOperationException("Application callback changed the assigned FIX sequence");
+                    if (Message.IsAdminMsgType(message.Header.GetString(Tags.MsgType)))
+                        throw new InvalidOperationException("Application callback changed the message to an administrative type");
+                    prepared.Add(message.ConstructString());
+                    indices.Add(index);
+                }
+                _preparingBatch = false;
+                if (prepared.Count == 0) return results;
+                if (!IsLoggedOn || !IsEnabled || !IsSessionTime || _state.NextSenderMsgSeqNum != firstSequence)
+                    throw new InvalidOperationException("Session state changed during batch preparation");
+                // Reserve the next sequence as well as the numbers assigned to this batch.
+                _ = checked(firstSequence + (SeqNumType)prepared.Count);
+                var preparedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+                store.StoreOutgoingBatch(firstSequence, prepared);
+                var persisted = System.Diagnostics.Stopwatch.GetTimestamp();
+                for (var index = 0; index < prepared.Count; index++)
+                {
+                    if (!Send(prepared[index]))
+                        throw new InvalidOperationException("Transport failed after batch persistence; send outcome needs reconciliation");
+                    results[indices[index]] = true;
+                }
+                timings = new(started, lockAcquired, preparedAt, persisted, System.Diagnostics.Stopwatch.GetTimestamp());
+                return results;
+            }
+            catch
+            {
+                _preparingBatch = false;
+                _batchFaulted = true;
+                Logout("FIX batch failed; reconciliation required");
+                Disconnect("FIX batch failed; reconciliation required");
+                throw;
+            }
+        }
+    }
+
+    /// <summary>
     /// Sends a message via the session indicated by the header fields
     /// </summary>
     /// <param name="message">message to send</param>
@@ -367,6 +484,11 @@ public class Session : IDisposable
     {
         lock (_sync)
         {
+            if (_batchFaulted)
+                return false;
+            if (_preparingBatch)
+                throw new InvalidOperationException("Reentrant send during batch preparation");
+
             if (_responder is null)
                 return false;
 
@@ -391,6 +513,9 @@ public class Session : IDisposable
     /// </summary>
     public void Logon()
     {
+        if (_batchFaulted)
+            return;
+
         _state.IsEnabled = true;
         _state.LogoutReason = "";
     }
@@ -439,7 +564,7 @@ public class Session : IDisposable
             _state.SentReset = false;
             _state.ClearQueue();
             _state.LogoutReason = "";
-            if (ResetOnDisconnect)
+            if (ResetOnDisconnect && !_batchFaulted)
                 _state.Reset("ResetOnDisconnect");
             _state.ResetResendRange();
         }
@@ -451,6 +576,9 @@ public class Session : IDisposable
     /// </summary>
     public void Next()
     {
+        if (_batchFaulted)
+            return;
+
         if (!HasResponder)
             return;
 
@@ -463,8 +591,8 @@ public class Session : IDisposable
             return;
         }
 
-        if (IsNewSession)
-            _state.Reset("New session (detected in Next())");
+        if (IsNewSession && !TryResetState("New session (detected in Next())"))
+            return;
 
         if (!IsEnabled)
         {
@@ -531,6 +659,9 @@ public class Session : IDisposable
     /// <param name="msgStr"></param>
     public void Next(string msgStr)
     {
+        if (_batchFaulted)
+            return;
+
         NextMessage(msgStr);
         _state.LastProcessedMessageWasQueued = false;
         NextQueued();
@@ -578,14 +709,17 @@ public class Session : IDisposable
     /// <param name="msgBuilder"></param>
     internal void Next(MessageBuilder msgBuilder)
     {
+        if (_batchFaulted)
+            return;
+
         if (!IsSessionTime)
         {
             Reset("Out of SessionTime (Session.Next(message))", "Message received outside of session time");
             return;
         }
 
-        if (IsNewSession)
-            _state.Reset("New session (detected in Next(Message))");
+        if (IsNewSession && !TryResetState("New session (detected in Next(Message))"))
+            return;
 
         Message? message = null; // declared outside of try-block so that catch-blocks can use it
 
@@ -747,8 +881,8 @@ public class Session : IDisposable
             return;
 
         // Don't reset until Verify has passed (i.e. ensure any custom FromAdmin validations run first)
-        if (shouldReset)
-            _state.Reset(resetReason);
+        if (shouldReset && !TryResetState(resetReason))
+            return;
 
         if (RefreshOnLogon)
             Refresh();
@@ -926,9 +1060,8 @@ public class Session : IDisposable
             Log.Log(LogLevel.Information, "{Message}", disconnectReason);
 
             _state.IncrNextTargetMsgSeqNum();
-            if (ResetOnLogout) {
-                _state.Reset("ResetOnLogout");
-            }
+            if (ResetOnLogout && !TryResetState("ResetOnLogout"))
+                return;
         }
         else
         {
@@ -940,12 +1073,16 @@ public class Session : IDisposable
 
 
             _state.IncrNextTargetMsgSeqNum();
-            if(ResetOnLogout)
-                _state.Reset("ResetOnLogout");
+            if (ResetOnLogout)
+            {
+                if (!TryResetState("ResetOnLogout"))
+                    return;
+            }
             else if (CmeEnhancedResend && logout.IsSetField(789) && logout.GetInt(789) == 1) {
                 // Reset, but preserve target seqnum
                 SeqNumType n = _state.NextTargetMsgSeqNum;
-                _state.Reset("Session reset because CME Logout has tag 789=1");
+                if (!TryResetState("Session reset because CME Logout has tag 789=1"))
+                    return;
                 NextTargetMsgSeqNum = n;
             }
         }
@@ -1199,10 +1336,29 @@ public class Session : IDisposable
     /// <param name="logoutMessage">value to put in the Logout message's Text field (ignored if null/empty string)</param>
     public void Reset(string loggedReason, string? logoutMessage = null)
     {
+        if (_batchFaulted)
+            throw new InvalidOperationException("Batch session is fenced; reconcile its store before recreating it");
+
         if(IsLoggedOn)
             GenerateLogout(logoutMessage);
         Disconnect("Resetting...");
-        _state.Reset(loggedReason);
+        if (!TryResetState(loggedReason))
+            throw new InvalidOperationException("Batch session is fenced; reconcile its store before recreating it");
+    }
+
+    private bool TryResetState(string reason)
+    {
+        // A reset may have entered before a batch failed and then waited in a callback.
+        // Check the fence while holding the same lock as batch persistence and failure.
+        lock (_sync)
+        {
+            if (_batchFaulted)
+                return false;
+            if (_preparingBatch)
+                throw new InvalidOperationException("Reset during batch preparation");
+            _state.Reset(reason);
+            return true;
+        }
     }
 
     private void InitializeResendFields(Message message)
@@ -1397,6 +1553,9 @@ public class Session : IDisposable
     /// <returns>true of logon was successfully sent</returns>
     internal bool GenerateLogon()
     {
+        if (_batchFaulted)
+            return false;
+
         Message logon = _msgFactory.Create(SessionID.BeginString, Fields.MsgType.LOGON);
         logon.SetField(new Fields.EncryptMethod(0));
         logon.SetField(new Fields.HeartBtInt(_state.HeartBtInt));
@@ -1405,8 +1564,8 @@ public class Session : IDisposable
             logon.SetField(new Fields.DefaultApplVerID(SenderDefaultApplVerID));
         if (RefreshOnLogon)
             Refresh();
-        if (ResetOnLogon)
-            _state.Reset("ResetOnLogon");
+        if (ResetOnLogon && !TryResetState("ResetOnLogon"))
+            return false;
         if (ShouldSendReset())
             logon.SetField(new Fields.ResetSeqNumFlag(true));
 
@@ -1770,6 +1929,11 @@ public class Session : IDisposable
     {
         lock (_sync)
         {
+            if (_batchFaulted)
+                return false;
+            if (_preparingBatch)
+                throw new InvalidOperationException("Reentrant send during batch preparation");
+
             string msgType = message.Header.GetString(Fields.Tags.MsgType);
 
             InitializeHeader(message, seqNum);
@@ -1792,7 +1956,8 @@ public class Session : IDisposable
                         message.GetField(resetSeqNumFlag);
                     if (resetSeqNumFlag.Value)
                     {
-                        _state.Reset("ResetSeqNumFlag");
+                        if (!TryResetState("ResetSeqNumFlag"))
+                            return false;
                         message.Header.SetField(new Fields.MsgSeqNum(_state.NextSenderMsgSeqNum));
                     }
                     _state.SentReset = resetSeqNumFlag.Value;
@@ -1809,6 +1974,9 @@ public class Session : IDisposable
                     return false;
                 }
             }
+
+            if (_batchFaulted)
+                return false;
 
             string messageString = message.ConstructString();
             if (0UL == seqNum)
