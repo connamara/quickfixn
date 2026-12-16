@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Net;
 
 namespace UnitTests.SessionTestSupport;
 
@@ -44,15 +45,22 @@ public class MockResponder : QuickFix.IResponder
         Disconnected = true;
     }
 
+    public IPEndPoint? GetRemoteAddress()
+    {
+        return new IPEndPoint(IPAddress.None, 0);
+    }
+
     /// <summary>
     /// For debug use if needed
     /// </summary>
     public void DumpMsgLookup()
     {
         Console.WriteLine("Responder dump:");
-        foreach (string key in MsgLookup.Keys) {
+        foreach (string key in MsgLookup.Keys)
+        {
             Console.WriteLine($"  {key}: count {MsgLookup[key].Count}");
-            foreach (QuickFix.Message m in MsgLookup[key]) {
+            foreach (QuickFix.Message m in MsgLookup[key])
+            {
                 Console.WriteLine("  - " + m.ConstructString());
             }
         }

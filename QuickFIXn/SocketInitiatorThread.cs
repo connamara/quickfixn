@@ -103,6 +103,7 @@ public class SocketInitiatorThread : IResponder
         {
             Session.Disconnect(e.ToString()); // also calls this instance's Disconect()
         }
+
         return false;
     }
 
@@ -117,7 +118,8 @@ public class SocketInitiatorThread : IResponder
     /// <exception cref="System.Net.Sockets.SocketException">On connection reset</exception>
     protected virtual int ReadSome(byte[] buffer, int timeoutMilliseconds)
     {
-        if (_stream is null) {
+        if (_stream is null)
+        {
             throw new ApplicationException("Initiator is not connected (uninitialized stream)");
         }
 
@@ -128,7 +130,8 @@ public class SocketInitiatorThread : IResponder
             // Begin read if it is not already started
             _currentReadTask ??= _stream.ReadAsync(buffer, 0, buffer.Length, _readCancellationTokenSource.Token);
 
-            if (_currentReadTask.Wait(timeoutMilliseconds)) {
+            if (_currentReadTask.Wait(timeoutMilliseconds))
+            {
                 // Dispose/nullify currentReadTask *before* retrieving .Result.
                 //   Accessing .Result can throw an exception, so we need to reset currentReadTask
                 //   first, to set us up for the next read even if an exception is thrown.
@@ -148,19 +151,22 @@ public class SocketInitiatorThread : IResponder
         {
             _currentReadTask = null;
 
-            if (ex.InnerException is OperationCanceledException) {
-                // Nothing read 
-                return 0;
-            }
-            
-            var ioException = ex.InnerException as IOException;
-            var inner = ioException?.InnerException as SocketException;
-            if (inner is not null && inner.SocketErrorCode == SocketError.TimedOut) {
+            if (ex.InnerException is OperationCanceledException)
+            {
                 // Nothing read 
                 return 0;
             }
 
-            if (inner is not null) {
+            var ioException = ex.InnerException as IOException;
+            var inner = ioException?.InnerException as SocketException;
+            if (inner is not null && inner.SocketErrorCode == SocketError.TimedOut)
+            {
+                // Nothing read 
+                return 0;
+            }
+
+            if (inner is not null)
+            {
                 throw inner; //rethrow SocketException part (which we have exception logic for)
             }
 
@@ -180,7 +186,8 @@ public class SocketInitiatorThread : IResponder
 
     public bool Send(string data)
     {
-        if (_stream is null) {
+        if (_stream is null)
+        {
             throw new ApplicationException("Initiator is not connected (uninitialized stream)");
         }
 
@@ -202,6 +209,10 @@ public class SocketInitiatorThread : IResponder
         _stream?.Close();
     }
 
+    public IPEndPoint GetRemoteAddress()
+    {
+        return _socketEndPoint;
+    }
+
     #endregion
 }
-

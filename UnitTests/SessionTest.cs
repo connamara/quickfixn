@@ -1,6 +1,8 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
 using System.Text.RegularExpressions;
 using System.Threading;
 using NUnit.Framework;
@@ -21,6 +23,40 @@ public class SessionTest : SessionTestBase
     public void Setup()
     {
         BaseSetup();
+    }
+
+    [Test]
+    public void RemoteAddressReportsConnectedClientEndpoint()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        try
+        {
+            var listeningEndpoint = (IPEndPoint)listener.LocalEndpoint;
+            using var client = new TcpClient(AddressFamily.InterNetwork);
+            client.Connect(listeningEndpoint.Address, listeningEndpoint.Port);
+            using var acceptedClient = listener.AcceptTcpClient();
+            var expected = (IPEndPoint)client.Client.LocalEndPoint!;
+
+            using var responder = new ClientHandlerThread(
+                acceptedClient, 1, new SocketSettings(), null,
+                NullQuickFixLoggerFactory.Instance);
+
+            var session = _session!;
+            session.SetResponder(responder);
+            try
+            {
+                Assert.That(session.RemoteAddress, Is.EqualTo(expected));
+            }
+            finally
+            {
+                session.SetResponder(_responder);
+            }
+        }
+        finally
+        {
+            listener.Stop();
+        }
     }
 
     [Test]
