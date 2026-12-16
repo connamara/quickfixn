@@ -1,4 +1,6 @@
-﻿namespace QuickFix;
+﻿using System.Net;
+
+namespace QuickFix;
 
 /// <summary>
 /// Used by a Session to send raw FIX message data and to disconnect a
@@ -17,4 +19,9 @@ public interface IResponder
     /// Disconnect the underlying connection
     /// </summary>
     void Disconnect();
+
+    /// <summary>
+    /// Gets the remote address of the connection, if any.
+    /// </summary>
+    IPEndPoint? GetRemoteAddress();
 }

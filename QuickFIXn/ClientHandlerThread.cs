@@ -1,6 +1,7 @@
 ﻿using System.Net.Sockets;
 using System.Threading;
 using System;
+using System.Net;
 using QuickFix.Logger;
 
 namespace QuickFix;
@@ -30,6 +31,7 @@ internal class ClientHandlerThread : IResponder, IDisposable
     private Thread? _thread = null;
     private volatile bool _isShutdownRequested = false;
     private readonly SocketReader _socketReader;
+    private readonly IPEndPoint? _remoteAddress;
 
     internal ClientHandlerThread(
         TcpClient tcpClient,
@@ -37,8 +39,10 @@ internal class ClientHandlerThread : IResponder, IDisposable
         SocketSettings socketSettings,
         AcceptorSocketDescriptor? acceptorDescriptor,
         IQuickFixLoggerFactory loggerFactory
-    ) {
+    )
+    {
         Id = clientId;
+        _remoteAddress = tcpClient.Client.RemoteEndPoint as IPEndPoint;
         _socketReader = new SocketReader(tcpClient, socketSettings, this, acceptorDescriptor, loggerFactory);
     }
 
@@ -80,7 +84,8 @@ internal class ClientHandlerThread : IResponder, IDisposable
         OnExited();
     }
 
-    private void OnExited() {
+    private void OnExited()
+    {
         Exited?.Invoke(this, new ExitedEventArgs(this));
     }
 
@@ -96,9 +101,15 @@ internal class ClientHandlerThread : IResponder, IDisposable
         Shutdown("Disconnected");
     }
 
+    public IPEndPoint? GetRemoteAddress()
+    {
+        return _remoteAddress;
+    }
+
     #endregion
 
     ~ClientHandlerThread() => Dispose(false);
+
     public void Dispose()
     {
         Dispose(true);
@@ -106,6 +117,7 @@ internal class ClientHandlerThread : IResponder, IDisposable
     }
 
     private bool _disposed = false;
+
     protected virtual void Dispose(bool disposing)
     {
         if (_disposed) return;
@@ -113,6 +125,7 @@ internal class ClientHandlerThread : IResponder, IDisposable
         {
             _socketReader.Dispose();
         }
+
         _disposed = true;
     }
 }

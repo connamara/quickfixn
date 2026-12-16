@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Net;
 using System.Threading;
 using Microsoft.Extensions.Logging;
 using QuickFix.Fields;
@@ -44,7 +45,8 @@ public class Session : IDisposable
     public bool IsLoggedOn => ReceivedLogon && SentLogon;
     public bool SentLogon => _state.SentLogon;
     public bool ReceivedLogon => _state.ReceivedLogon;
-
+    public IPEndPoint? RemoteAddress => _responder?.GetRemoteAddress();
+    
     public bool IsNewSession
     {
         get
