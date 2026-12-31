@@ -1678,17 +1678,15 @@ public class Session : IDisposable
         [Tags.BeginString, Tags.BodyLength, Tags.MsgType, Tags.MsgSeqNum, Tags.CheckSum];
 
     /// <summary>
-    /// Redact RedactFieldsInLogs fields (e.g. Password in a Logon) in admin messages before they are stored.
-    /// That's safe because stored admin messages are never resent; a resend gap-fills over them.
-    /// The exception is Reject (35=3), which can be resent (see ResendSessionLevelRejects), so it's stored as-is.
-    /// App messages are always stored as-is.
+    /// Redact sensitive fields (per RedactFieldsInLogs configuration)
+    /// in non-resendable messages before they are stored.
     /// </summary>
     /// <param name="msgType"></param>
     /// <param name="messageString"></param>
     /// <returns>the string to store</returns>
     internal string PrepareMessageForStore(string msgType, string messageString)
     {
-        if (RedactFieldsInLogs.Length == 0 || !Message.IsAdminMsgType(msgType) || msgType == MsgType.REJECT)
+        if (RedactFieldsInLogs.Length == 0 || IsResendableMsgType(msgType))
             return messageString;
 
         int[] tags = RedactFieldsInLogs.Where(t => !TagsNeededInStore.Contains(t)).ToArray();
@@ -1696,8 +1694,9 @@ public class Session : IDisposable
         if (ReferenceEquals(redacted, messageString))
             return messageString; // nothing to redact
 
-        // Rebuild it so BodyLength and CheckSum match the redacted content;
-        // otherwise the stored message would fail validation when a resend reads it back.
+        // Rebuild it so BodyLength and CheckSum match the redacted content,
+        // so that the stored message will pass validation during resend processing
+        // (even though they won't actually be resent)
         Message msg = new();
         msg.FromString(redacted, false, SessionDataDictionary, ApplicationDataDictionary, _msgFactory);
         return msg.ConstructString();
@@ -1781,11 +1780,10 @@ public class Session : IDisposable
     /// <summary>
     /// True for any admin message type except 'n', or also '3' if ResendSessionLevelRejects is enabled
     /// </summary>
-    /// <param name="msg"></param>
+    /// <param name="msgType"></param>
     /// <returns></returns>
-    internal bool IsResendable(Message msg)
+    internal bool IsResendableMsgType(string msgType)
     {
-        string msgType = msg.Header.GetString(Tags.MsgType);
         return msgType switch
         {
             "0" or "A" or "1" or "2" or "4" or "5" => false,
@@ -1795,10 +1793,20 @@ public class Session : IDisposable
     }
 
     /// <summary>
+    /// True for any admin message type except 'n', or also '3' if ResendSessionLevelRejects is enabled
+    /// </summary>
+    /// <param name="msg"></param>
+    /// <returns></returns>
+    internal bool IsResendable(Message msg)
+    {
+        return IsResendableMsgType(msg.Header.GetString(Tags.MsgType));
+    }
+
+    /// <summary>
     /// Update the header as needed and send the message
     /// </summary>
     /// <param name="message"></param>
-    /// <param name="seqNum">if non-zero, set this seqno in the message (else leave existing value alone)</param>
+    /// <param name="seqNum">if non-zero, this is a re-send, and this is the original seqNum</param>
     /// <returns></returns>
     protected bool SendRaw(Message message, SeqNumType seqNum = 0UL)
     {
@@ -1845,7 +1853,7 @@ public class Session : IDisposable
             }
 
             string messageString = message.ConstructString();
-            if (0UL == seqNum)
+            if (0UL == seqNum) // not a resend
                 Persist(message, messageString);
             return Send(messageString);
         }

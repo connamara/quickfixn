@@ -151,7 +151,7 @@ public class SessionTest : SessionTestBase
     }
 
     [Test] // Issue #1039
-    public void RedactFieldsInLogsAlsoRedactsStoredAdminMessages()
+    public void RedactNonResendableMessagesInStore()
     {
         _session!.RedactFieldsInLogs = [Tags.Password, Tags.MsgSeqNum]; // MsgSeqNum must be ignored for the store
         _application.ToAdminAction = msg =>
@@ -181,15 +181,22 @@ public class SessionTest : SessionTestBase
     }
 
     [Test] // Issue #1039
-    public void StoredRejectsAndAppMessagesAreNotRedacted()
+    public void DoNotRedactResendableMessagesInStore()
     {
+        Assert.That(_session!.ResendSessionLevelRejects, Is.False); // sanity check to confirm the default
+
         _session!.RedactFieldsInLogs = [Tags.Text];
         string reject = "8=FIX.4.2\u00019=5\u000135=3\u000158=sensitive\u000110=000\u0001";
         string order = "8=FIX.4.2\u00019=5\u000135=D\u000158=sensitive\u000110=000\u0001";
 
-        // Rejects can be resent (ResendSessionLevelRejects), app messages always can
-        Assert.That(_session.PrepareMessageForStore(MsgType.REJECT, reject), Is.SameAs(reject));
         Assert.That(_session.PrepareMessageForStore(MsgType.NEWORDERSINGLE, order), Is.SameAs(order));
+
+        // not resendable, so redact it
+        Assert.That(_session.PrepareMessageForStore(MsgType.REJECT, reject), Is.Not.SameAs(reject));
+
+        // make reject resendable, now it won't redact it
+        _session.ResendSessionLevelRejects = true;
+        Assert.That(_session.PrepareMessageForStore(MsgType.REJECT, reject), Is.SameAs(reject));
     }
 
     [Test]
@@ -960,27 +967,34 @@ public class SessionTest : SessionTestBase
     }
 
     [Test]
+    public void TestIsResendableMsgType()
+    {
+        // default admin-ish set (but not n)
+        Assert.That(_session!.ResendSessionLevelRejects, Is.False);
+        foreach (char msgTypeChar in "0A12345")
+            Assert.That(_session.IsResendableMsgType(msgTypeChar.ToString()), Is.False, $"failed for {msgTypeChar}");
+
+        // anything else is resendable
+        foreach (string msgType in new[] { "n", "Ax", "3x", "whatev" })
+            Assert.That(_session.IsResendableMsgType(msgType), Is.True, $"failed for {msgType}");
+
+        // alt config
+        _session.ResendSessionLevelRejects = true;
+        Assert.That(_session.IsResendableMsgType("3"), Is.True);
+    }
+
+    [Test]
     public void TestIsResendable()
     {
-        Assert.That(_session!.ResendSessionLevelRejects, Is.False);
+        // don't need an exhaustive test, TestIsResendableMsgType() does that
 
-        Message msg = new(); // unset, shouldn't happen
-        Assert.Throws<FieldNotFoundException>(() => _session.IsResendable(msg));
+        Message msg = new(); // unset msgType, shouldn't happen in practice
+        Assert.Throws<FieldNotFoundException>(() => _session!.IsResendable(msg));
 
-        foreach (char msgTypeChar in "0A12345")
-        {
-            msg.Header.SetField(new StringField(35, msgTypeChar.ToString()));
-            Assert.That(_session.IsResendable(msg), Is.False, $"failed for {msgTypeChar}");
-        }
+        msg.Header.SetField(new StringField(35, "0")); // Heartbeat
+        Assert.That(_session!.IsResendable(msg), Is.False);
 
-        foreach (string msgType in new[] {"n", "AE", "d", "3X" })
-        {
-            msg.Header.SetField(new StringField(35, msgType));
-            Assert.That(_session!.IsResendable(msg), Is.True, $"failed for {msgType}");
-        }
-
-        _session.ResendSessionLevelRejects = true;
-        msg.Header.SetField(new StringField(35, "3"));
+        msg.Header.SetField(new StringField(35, "whatev"));
         Assert.That(_session!.IsResendable(msg), Is.True);
     }
 }
