@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using Microsoft.Extensions.Logging;
 using QuickFix.Fields;
@@ -1661,12 +1662,44 @@ public class Session : IDisposable
         if (PersistMessages)
         {
             SeqNumType msgSeqNum = message.Header.GetULong(Fields.Tags.MsgSeqNum);
-            _state.SetAndIncrNextSenderMsgSeqNum(msgSeqNum, messageString);
+            string msgType = message.Header.GetString(Fields.Tags.MsgType);
+            _state.SetAndIncrNextSenderMsgSeqNum(msgSeqNum, PrepareMessageForStore(msgType, messageString));
         }
         else
         {
             _state.IncrNextSenderMsgSeqNum();
         }
+    }
+
+    /// <summary>
+    /// Without these, a stored message can't be parsed or gap-filled, so they are never redacted
+    /// </summary>
+    private static readonly HashSet<int> TagsNeededInStore =
+        [Tags.BeginString, Tags.BodyLength, Tags.MsgType, Tags.MsgSeqNum, Tags.CheckSum];
+
+    /// <summary>
+    /// Redact sensitive fields (per RedactFieldsInLogs configuration)
+    /// in non-resendable messages before they are stored.
+    /// </summary>
+    /// <param name="msgType"></param>
+    /// <param name="messageString"></param>
+    /// <returns>the string to store</returns>
+    internal string PrepareMessageForStore(string msgType, string messageString)
+    {
+        if (RedactFieldsInLogs.Length == 0 || IsResendableMsgType(msgType))
+            return messageString;
+
+        int[] tags = RedactFieldsInLogs.Where(t => !TagsNeededInStore.Contains(t)).ToArray();
+        string redacted = LogAssist.RedactSensitiveFields(messageString, tags, RedactionLogText);
+        if (ReferenceEquals(redacted, messageString))
+            return messageString; // nothing to redact
+
+        // Rebuild it so BodyLength and CheckSum match the redacted content,
+        // so that the stored message will pass validation during resend processing
+        // (even though they won't actually be resent)
+        Message msg = new();
+        msg.FromString(redacted, false, SessionDataDictionary, ApplicationDataDictionary, _msgFactory);
+        return msg.ConstructString();
     }
 
     protected bool IsGoodTime(Message msg)
@@ -1747,11 +1780,10 @@ public class Session : IDisposable
     /// <summary>
     /// True for any admin message type except 'n', or also '3' if ResendSessionLevelRejects is enabled
     /// </summary>
-    /// <param name="msg"></param>
+    /// <param name="msgType"></param>
     /// <returns></returns>
-    internal bool IsResendable(Message msg)
+    internal bool IsResendableMsgType(string msgType)
     {
-        string msgType = msg.Header.GetString(Tags.MsgType);
         return msgType switch
         {
             "0" or "A" or "1" or "2" or "4" or "5" => false,
@@ -1761,10 +1793,20 @@ public class Session : IDisposable
     }
 
     /// <summary>
+    /// True for any admin message type except 'n', or also '3' if ResendSessionLevelRejects is enabled
+    /// </summary>
+    /// <param name="msg"></param>
+    /// <returns></returns>
+    internal bool IsResendable(Message msg)
+    {
+        return IsResendableMsgType(msg.Header.GetString(Tags.MsgType));
+    }
+
+    /// <summary>
     /// Update the header as needed and send the message
     /// </summary>
     /// <param name="message"></param>
-    /// <param name="seqNum">if non-zero, set this seqno in the message (else leave existing value alone)</param>
+    /// <param name="seqNum">if non-zero, this is a re-send, and this is the original seqNum</param>
     /// <returns></returns>
     protected bool SendRaw(Message message, SeqNumType seqNum = 0UL)
     {
@@ -1811,7 +1853,7 @@ public class Session : IDisposable
             }
 
             string messageString = message.ConstructString();
-            if (0UL == seqNum)
+            if (0UL == seqNum) // not a resend
                 Persist(message, messageString);
             return Send(messageString);
         }
